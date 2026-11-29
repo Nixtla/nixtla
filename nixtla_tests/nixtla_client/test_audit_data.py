@@ -290,3 +290,191 @@ def test_clean_data_with_cleaning_case_specific(
     assert len(fail_dfs) == 0
     assert len(case_specific_dfs) == 0
     assert len(cleaned_df) == 7  # all leading zeros removed, zero series unchanged
+
+
+def test_polars_duplicate_and_gap_repairs(client):
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame(
+        {
+            "series": ["a"] * 3,
+            "day": pl.Series([1, 1, 3], dtype=pl.Int32),
+            "sales": [2, 4, 6],
+            "extra": [2, 5, 7],
+        }
+    )
+    args = dict(freq=1, id_col="series", time_col="day", target_col="sales")
+    passed, fail, cases = client.audit_data(df, **args)
+    assert not passed and not cases
+    assert fail["D001"].equals(df.head(2))
+    assert fail["D002"] is None
+
+    with pytest.raises(ValueError, match="Missing aggregation rules"):
+        client.clean_data(df, fail, cases, agg_dict={"sales": "sum"}, **args)
+    grouped, passed, fail, cases = client.clean_data(
+        df,
+        fail,
+        cases,
+        agg_dict={"sales": "sum", "extra": lambda s: s.max() - s.min()},
+        **args,
+    )
+    assert not passed and not cases
+    assert grouped.sort("day").rows() == [("a", 1, 6, 3), ("a", 3, 6, 0)]
+    assert list(fail) == ["D002"]
+    assert fail["D002"].rows() == [("a", 2)]
+    filled, passed, fail, cases = client.clean_data(grouped, fail, cases, **args)
+    assert passed and not fail and not cases
+    assert filled.schema == df.schema
+    assert filled.sort("day").rows() == [
+        ("a", 1, 6, 3),
+        ("a", 2, None, None),
+        ("a", 3, 6, 0),
+    ]
+
+
+def test_polars_value_repairs_use_time_order(client):
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a", "b", "a", "b", "a", "b"],
+            "ds": [3, 2, 1, 3, 2, 1],
+            "y": [-2, 0, 0, 0, 4, 0],
+        }
+    )
+    passed, fail, cases = client.audit_data(df, freq=1)
+    assert not passed and not fail
+    assert cases["V001"].equals(df.head(1))
+    assert cases["V002"].columns == ["unique_id", "first_index", "first_nonzero_index"]
+    assert cases["V002"].rows() == [("a", 2, 4)]
+    unchanged, passed, _, _ = client.clean_data(df, fail, cases, freq=1)
+    assert unchanged.equals(df) and not passed
+    cleaned, passed, fail, cases = client.clean_data(
+        df, fail, cases, freq=1, clean_case_specific=True
+    )
+    assert passed and not fail and not cases
+    assert cleaned.sort("unique_id", "ds").rows() == [
+        ("a", 2, 4),
+        ("a", 3, 0),
+        ("b", 1, 0),
+        ("b", 2, 0),
+        ("b", 3, 0),
+    ]
+
+
+@pytest.mark.parametrize("time_type", ["string", "date"])
+def test_polars_categorical_and_date_reports(client, time_type):
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a", "a"],
+            "ds": ["2024-01-01", "2024-01-03"],
+            "y": [2, 3],
+            "city": ["A", "B"],
+            "kind": ["x", "y"],
+        }
+    ).with_columns(pl.col("kind").cast(pl.Categorical))
+    if time_type == "date":
+        df = df.with_columns(pl.col("ds").str.to_date())
+    passed, fail, cases = client.audit_data(df, freq="1d", end="2024-01-04")
+    assert not passed and not cases
+    assert fail["F001"].equals(df.select("city", "kind"))
+    assert fail["D002"]["ds"].dt.strftime("%Y-%m-%d").to_list() == [
+        "2024-01-02",
+        "2024-01-04",
+    ]
+
+
+def test_pandas_audit_preserves_index_labels(client):
+    df = pd.DataFrame(
+        {"unique_id": ["a"] * 3, "ds": [2, 1, 3], "y": [4, 0, -1]},
+        index=[13, 25, 7],
+    )
+    _, _, cases = client.audit_data(df, freq=1)
+    pd.testing.assert_frame_equal(cases["V001"], df.iloc[[2]])
+    assert cases["V002"].to_dict("records") == [
+        {"unique_id": "a", "first_index": 25, "first_nonzero_index": 13}
+    ]
+
+
+def test_pandas_missing_dates_preserve_index_labels(client):
+    df = pd.DataFrame(
+        {"unique_id": ["a", "a"], "ds": [1, 3], "y": [4, 6]}, index=[23, 17]
+    )
+    _, fail, cases = client.audit_data(df, freq=1)
+    expected = pd.DataFrame({"unique_id": ["a"], "ds": [2]}, index=[1])
+    pd.testing.assert_frame_equal(fail["D002"], expected)
+    cleaned, passed, _, _ = client.clean_data(df, fail, cases, freq=1)
+    assert passed
+    pd.testing.assert_frame_equal(cleaned, pd.concat([df, expected]))
+
+
+def test_polars_duplicate_and_leading_zero_repair_together(client):
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a", "b", "b", "a", "b", "a"],
+            "ds": [3, 1, 1, 1, 2, 2],
+            "y": [9, 2, 2, 0, 3, 5],
+        }
+    )
+    _, fail, cases = client.audit_data(df, freq=1, end="per_serie")
+    cleaned, _, _, cases = client.clean_data(
+        df, fail, cases, freq=1, clean_case_specific=True, agg_dict={"y": "mean"}
+    )
+    assert not cases
+    assert cleaned.sort("unique_id", "ds").rows() == [
+        ("a", 2, 5),
+        ("a", 3, 9),
+        ("b", 1, 2),
+        ("b", 2, 3),
+    ]
+
+
+def test_polars_aggregation_skips_missing_values(client):
+    pl = pytest.importorskip("polars")
+    values = [None, float("nan"), 3.0, 3.0, 5.0, float("nan"), None, None]
+    rules = {
+        "y": "first",
+        "end": "last",
+        "distinct": "nunique",
+        "valid": "count",
+        "rows": "size",
+        "total": "sum",
+    }
+    df = pl.DataFrame(
+        {
+            "unique_id": ["a"] * 8,
+            "ds": [1] * 7 + [2],
+            **{col: values for col in rules},
+        }
+    )
+    _, fail, cases = client.audit_data(df, freq=1)
+    cleaned, passed, fail, cases = client.clean_data(
+        df, fail, cases, freq=1, agg_dict=rules
+    )
+    assert passed and not fail and not cases
+    assert cleaned.sort("ds").select(list(rules)).rows() == [
+        (3, 5, 2, 3, 7, 11),
+        (None, None, 0, 0, 1, 0),
+    ]
+
+
+def test_polars_unknown_aggregation(client):
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame({"unique_id": ["a", "a"], "ds": [1, 1], "y": [1, 2]})
+    _, fail, cases = client.audit_data(df, freq=1)
+    with pytest.raises(
+        ValueError, match="Unsupported aggregation 'abs' for column 'y'"
+    ):
+        client.clean_data(df, fail, cases, freq=1, agg_dict={"y": "abs"})
+
+
+def test_pandas_clean_reaudits_custom_target(client):
+    df = pd.DataFrame({"unique_id": ["a", "a"], "ds": [1, 1], "sales": [-1, -2]})
+    args = dict(freq=1, target_col="sales")
+    _, fail, cases = client.audit_data(df, **args)
+    cleaned, passed, fail, cases = client.clean_data(
+        df, fail, cases, agg_dict={"sales": "sum"}, **args
+    )
+    assert not passed and not fail
+    assert cleaned["sales"].tolist() == [-3]
+    pd.testing.assert_frame_equal(cases["V001"], cleaned)

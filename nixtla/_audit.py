@@ -13,8 +13,9 @@ import datetime
 from enum import Enum
 from typing import Callable, Optional, Union
 
+import narwhals as nw
 import pandas as pd
-from utilsforecast.compat import DataFrame
+from utilsforecast.compat import DataFrame, pl, pl_DataFrame
 from utilsforecast.preprocessing import fill_gaps
 from utilsforecast.processing import ensure_sorted
 from utilsforecast.validation import ensure_time_dtype
@@ -31,18 +32,32 @@ class AuditDataSeverity(Enum):
     PASS = "Pass"  # Indicates that the data is acceptable
 
 
+def _row_report(
+    rows: AnyDFType, severity: AuditDataSeverity
+) -> tuple[AuditDataSeverity, AnyDFType]:
+    if len(rows):
+        return severity, rows
+    return AuditDataSeverity.PASS, type(rows)()
+
+
 def _audit_duplicate_rows(
     df: AnyDFType,
     id_col: str = "unique_id",
     time_col: str = "ds",
 ) -> tuple[AuditDataSeverity, AnyDFType]:
-    if isinstance(df, pd.DataFrame):
-        duplicates = df.duplicated(subset=[id_col, time_col], keep=False)
-        if duplicates.any():
-            return AuditDataSeverity.FAIL, df[duplicates]
-        return AuditDataSeverity.PASS, pd.DataFrame()
-    else:
-        raise ValueError(f"Dataframe type {type(df)} is not supported yet.")
+    frame = nw.from_native(df, eager_only=True)
+    rows = frame.filter(frame.select(id_col, time_col).is_duplicated())
+    return _row_report(rows.to_native(), AuditDataSeverity.FAIL)
+
+
+def _polars_bound(bound, dtype):
+    if isinstance(bound, str) and bound not in ("global", "per_serie"):
+        bound = datetime.datetime.fromisoformat(bound)
+    if dtype == nw.Date and isinstance(bound, datetime.datetime):
+        return bound.date()
+    if isinstance(dtype, nw.Datetime) and type(bound) is datetime.date:
+        return datetime.datetime.combine(bound, datetime.time())
+    return bound
 
 
 def _audit_missing_dates(
@@ -53,24 +68,24 @@ def _audit_missing_dates(
     start: Union[str, int, datetime.date, datetime.datetime] = "per_serie",
     end: Union[str, int, datetime.date, datetime.datetime] = "global",
 ) -> tuple[AuditDataSeverity, AnyDFType]:
+    df = ensure_time_dtype(df, time_col=time_col)
+    keys = [id_col, time_col]
+    if isinstance(df, pl_DataFrame):
+        dtype = nw.from_native(df).schema[time_col]
+        start, end = _polars_bound(start, dtype), _polars_bound(end, dtype)
+    complete = fill_gaps(
+        df, freq=freq, id_col=id_col, time_col=time_col, start=start, end=end
+    )
     if isinstance(df, pd.DataFrame):
-        # Fill gaps in data
-        # Convert time_col to datetime if it's string/object type
-        df = ensure_time_dtype(df, time_col=time_col)
-        df_complete = fill_gaps(
-            df, freq=freq, id_col=id_col, time_col=time_col, start=start, end=end
-        )
-
-        # Find missing dates by comparing df_complete with df
-        df_missing = pd.merge(
-            df_complete, df, on=[id_col, time_col], how="outer", indicator=True
-        )
-        df_missing = df_missing.query("_merge == 'left_only'")[[id_col, time_col]]
-        if len(df_missing) > 0:
-            return AuditDataSeverity.FAIL, df_missing
-        return AuditDataSeverity.PASS, pd.DataFrame()
+        # The public Pandas report includes the index labels from the outer merge.
+        merged = pd.merge(complete, df, on=keys, how="outer", indicator=True)
+        missing = merged.query("_merge == 'left_only'")[keys]
     else:
-        raise ValueError(f"Dataframe type {type(df)} is not supported yet.")
+        grid = nw.from_native(complete).select(id_col, nw.col(time_col).cast(dtype))
+        missing = grid.join(
+            nw.from_native(df).select(keys), on=keys, how="anti"
+        ).to_native()
+    return _row_report(missing, AuditDataSeverity.FAIL)
 
 
 def _audit_categorical_variables(
@@ -85,22 +100,27 @@ def _audit_categorical_variables(
             .columns.drop([id_col, time_col], errors="ignore")
             .tolist()
         )
-
-        if categorical_cols:
-            return AuditDataSeverity.FAIL, df[categorical_cols]
-        return AuditDataSeverity.PASS, pd.DataFrame()
     else:
-        raise ValueError(f"Dataframe type {type(df)} is not supported yet.")
+        schema = nw.from_native(df).schema
+        categorical_cols = [
+            col
+            for col, dtype in schema.items()
+            if col not in (id_col, time_col)
+            and dtype in (nw.String, nw.Categorical, nw.Enum, nw.Object)
+        ]
+    if categorical_cols:
+        return AuditDataSeverity.FAIL, df[categorical_cols]
+    return AuditDataSeverity.PASS, type(df)()
 
 
 def _audit_leading_zeros(
-    df: pd.DataFrame,
+    df: AnyDFType,
     id_col: str = "unique_id",
     time_col: str = "ds",
     target_col: str = "y",
-) -> tuple[AuditDataSeverity, pd.DataFrame]:
-    df = ensure_sorted(df, id_col=id_col, time_col=time_col)
+) -> tuple[AuditDataSeverity, AnyDFType]:
     if isinstance(df, pd.DataFrame):
+        df = ensure_sorted(df, id_col=id_col, time_col=time_col)
         group_info = df.groupby(id_col).agg(
             first_index=(target_col, lambda s: s.index[0]),
             first_nonzero_index=(
@@ -111,24 +131,37 @@ def _audit_leading_zeros(
         leading_zeros_df = group_info[
             group_info["first_index"] != group_info["first_nonzero_index"]
         ].reset_index()
-        if len(leading_zeros_df) > 0:
-            return AuditDataSeverity.CASE_SPECIFIC, leading_zeros_df
-        return AuditDataSeverity.PASS, pd.DataFrame()
     else:
-        raise ValueError(f"Dataframe type {type(df)} is not supported yet.")
+        # Polars has no index labels. Report positions in the caller's frame.
+        ordered = (
+            nw.from_native(df)
+            .select(
+                series=nw.col(id_col), time=nw.col(time_col), value=nw.col(target_col)
+            )
+            .with_row_index("row")
+            .sort(["series", "time", "row"])
+        )
+        nonzero = (nw.col("value") != 0).fill_null(True)
+        leading_zeros_df = (
+            ordered.group_by("series")
+            .agg(
+                first_index=nw.col("row").first(),
+                first_nonzero_index=nw.col("row").filter(nonzero).first(),
+            )
+            .filter(nw.col("first_index") != nw.col("first_nonzero_index"))
+            .sort("series")
+            .rename({"series": id_col})
+            .to_native()
+        )
+    return _row_report(leading_zeros_df, AuditDataSeverity.CASE_SPECIFIC)
 
 
 def _audit_negative_values(
     df: AnyDFType,
     target_col: str = "y",
 ) -> tuple[AuditDataSeverity, AnyDFType]:
-    if isinstance(df, pd.DataFrame):
-        negative_values = df.loc[df[target_col] < 0]
-        if len(negative_values) > 0:
-            return AuditDataSeverity.CASE_SPECIFIC, negative_values
-        return AuditDataSeverity.PASS, pd.DataFrame()
-    else:
-        raise ValueError(f"Dataframe type {type(df)} is not supported yet.")
+    rows = nw.from_native(df, eager_only=True).filter(nw.col(target_col) < 0)
+    return _row_report(rows.to_native(), AuditDataSeverity.CASE_SPECIFIC)
 
 
 def audit_data(
@@ -235,6 +268,37 @@ def audit_data(
     return all_pass, fail_dict, case_specific_dict
 
 
+def _polars_aggregation(col, rule, dtype):
+    values = pl.col(col)
+    if callable(rule):
+        # Collect the original values for the caller's Series function.
+        return values
+    if rule == "size":
+        return values.len()
+    if dtype.is_float():
+        values = values.fill_nan(None)
+    values = values.drop_nulls()
+    reductions = {
+        "count": values.count,
+        "first": values.first,
+        "last": values.last,
+        "max": values.max,
+        "mean": values.mean,
+        "median": values.median,
+        "min": values.min,
+        "nunique": values.n_unique,
+        "std": values.std,
+        "sum": values.sum,
+        "var": values.var,
+    }
+    if rule not in reductions:
+        raise ValueError(
+            f"Unsupported aggregation {rule!r} for column {col!r}. "
+            "Use a callable for a custom aggregation."
+        )
+    return reductions[rule]()
+
+
 def clean_data(
     df: AnyDFType,
     fail_dict: dict[str, DataFrame],
@@ -277,6 +341,7 @@ def clean_data(
         ValueError: Any exceptions during the cleaning process.
     """
     df = ensure_time_dtype(df, time_col=time_col)
+    source = df
     logger.info("Running data cleansing...")
 
     if fail_dict:
@@ -301,7 +366,20 @@ def clean_data(
                         f"D001: Missing aggregation rules for columns: {missing_cols}. "
                         "Please provide aggregation rules for all columns in agg_dict."
                     )
-                df = df.groupby([id_col, time_col], as_index=False).agg(agg_dict)
+                keys = [id_col, time_col]
+                if isinstance(df, pd.DataFrame):
+                    df = df.groupby(keys, as_index=False).agg(agg_dict)
+                else:
+                    schema = df.schema
+                    df = df.group_by(keys, maintain_order=True).agg(
+                        _polars_aggregation(col, rule, schema[col])
+                        for col, rule in agg_dict.items()
+                    )
+                    df = df.with_columns(
+                        pl.Series(col, [rule(values) for values in df[col]])
+                        for col, rule in agg_dict.items()
+                        if callable(rule)
+                    )
             except Exception as e:
                 raise ValueError(f"Error cleaning duplicate rows D001: {e}")
         if "D002" in fail_dict:
@@ -314,7 +392,9 @@ def clean_data(
                     )
                 else:
                     logger.info("Fixing D002: Filling missing dates...")
-                    df = pd.concat([df, fail_dict.get("D002")])
+                    df = nw.concat(
+                        [nw.from_native(df), nw.from_native(missing)], how="diagonal"
+                    ).to_native()
             except Exception as e:
                 raise ValueError(f"Error filling missing dates D002: {e}")
 
@@ -322,7 +402,14 @@ def clean_data(
         if "V001" in case_specific_dict:
             try:
                 logger.info("Fixing V001: Removing negative values...")
-                df.loc[df[target_col] < 0, target_col] = 0
+                if isinstance(df, pd.DataFrame):
+                    df.loc[df[target_col] < 0, target_col] = 0
+                else:
+                    df = (
+                        nw.from_native(df)
+                        .with_columns(nw.col(target_col).clip(0))
+                        .to_native()
+                    )
             except Exception as e:
                 raise ValueError(f"Error removing negative values V001: {e}")
 
@@ -330,21 +417,35 @@ def clean_data(
             try:
                 logger.info("Fixing V002: Removing leading zeros...")
                 leading_zeros_df = case_specific_dict["V002"]
-                leading_zeros_dict = leading_zeros_df.set_index(id_col)[
-                    "first_nonzero_index"
-                ].to_dict()
-                df = df.groupby(id_col, group_keys=False).apply(
-                    lambda group: group.loc[
-                        group.index
-                        >= leading_zeros_dict.get(group.name, group.index[0])
-                    ]
-                )
+                if isinstance(df, pd.DataFrame):
+                    leading_zeros_dict = leading_zeros_df.set_index(id_col)[
+                        "first_nonzero_index"
+                    ].to_dict()
+                    df = df.groupby(id_col, group_keys=False).apply(
+                        lambda group: group.loc[
+                            group.index
+                            >= leading_zeros_dict.get(group.name, group.index[0])
+                        ]
+                    )
+                else:
+                    # Earlier repairs can change positions. Resolve them on the input.
+                    positions = leading_zeros_df["first_nonzero_index"]
+                    cutoffs = source[positions].select(series=id_col, cutoff=time_col)
+                    times = (
+                        df.select(series=id_col, time=time_col)
+                        .with_row_index("row")
+                        .join(cutoffs, on="series", how="left")
+                        .sort("row")
+                    )
+                    df = df.filter(
+                        times["cutoff"].is_null() | (times["time"] >= times["cutoff"])
+                    )
             except Exception as e:
                 raise ValueError(f"Error removing leading zeros V002: {e}")
 
     # Run data quality checks on the cleaned data
     all_pass, error_dfs, case_specific_dfs = audit_data(
-        df=df, freq=freq, id_col=id_col, time_col=time_col
+        df=df, freq=freq, id_col=id_col, time_col=time_col, target_col=target_col
     )
 
     return df, all_pass, error_dfs, case_specific_dfs
