@@ -186,9 +186,7 @@
         "group": "About",
         "pages": [
           "/about/key-concepts",
-          "/about/sub-categoria",
-          "/about/terms-and-conditions",
-          "/about/privacy-notice"
+          "/about/sub-categoria"
         ]
       }
     ],
