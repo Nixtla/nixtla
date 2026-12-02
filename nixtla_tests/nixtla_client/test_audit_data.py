@@ -13,9 +13,24 @@ def client():
     return NixtlaClient(api_key="dummy", base_url="http://localhost")
 
 
-def test_audit_data_all_pass(client, df_ok, common_kwargs):
+@pytest.fixture(params=["pandas", "polars"])
+def backend(request):
+    if request.param == "pandas":
+        return pd.DataFrame
+    return pytest.importorskip("polars").from_pandas
+
+
+@pytest.fixture
+def audit_kwargs(common_kwargs, backend):
+    return {**common_kwargs, "freq": "D" if backend is pd.DataFrame else "1d"}
+
+
+def test_audit_data_all_pass(
+    client, backend, df_ok, audit_kwargs
+):
+    df = backend(df_ok)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_ok, **common_kwargs
+        df=df, **audit_kwargs
     )
     assert all_pass
     assert len(fail_dfs) == 0
@@ -23,10 +38,11 @@ def test_audit_data_all_pass(client, df_ok, common_kwargs):
 
 
 def test_audit_data_with_duplicates(
-    client, df_with_duplicates_set2, common_kwargs
+    client, backend, df_with_duplicates_set2, audit_kwargs
 ):
+    df = backend(df_with_duplicates_set2)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_duplicates_set2, **common_kwargs
+        df=df, **audit_kwargs
     )
     assert not all_pass
     assert len(case_specific_dfs) == 0
@@ -40,17 +56,18 @@ def test_audit_data_with_duplicates(
 
 
 def test_clean_data_with_duplicates(
-    client, df_with_duplicates_set2, common_kwargs
+    client, backend, df_with_duplicates_set2, audit_kwargs
 ):
+    df = backend(df_with_duplicates_set2)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_duplicates_set2, **common_kwargs
+        df=df, **audit_kwargs
     )
     cleaned_df, all_pass, fail_dfs, case_specific_dfs = client.clean_data(
-        df=df_with_duplicates_set2,
+        df=df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         agg_dict={"y": "sum"},
-        **common_kwargs
+        **audit_kwargs
     )
     assert all_pass
     assert len(fail_dfs) == 0
@@ -59,27 +76,29 @@ def test_clean_data_with_duplicates(
 
 
 def test_clean_data_raises_valueerror(
-    client, df_with_duplicates_set2, common_kwargs
+    client, backend, df_with_duplicates_set2, audit_kwargs
 ):
+    df = backend(df_with_duplicates_set2)
     _, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_duplicates_set2, **common_kwargs
+        df=df, **audit_kwargs
     )
     with pytest.raises(
         ValueError, match="agg_dict must be provided to resolve D001 failure."
     ):
         client.clean_data(
-            df=df_with_duplicates_set2,
+            df=df,
             fail_dict=fail_dfs,
             case_specific_dict=case_specific_dfs,
-            **common_kwargs
+            **audit_kwargs
         )
 
 
 def test_audit_data_with_missing_dates(
-    client, df_with_missing_dates, common_kwargs
+    client, backend, df_with_missing_dates, audit_kwargs
 ):
+    df = backend(df_with_missing_dates)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_missing_dates, **common_kwargs
+        df=df, **audit_kwargs
     )
     assert not all_pass
     assert len(case_specific_dfs) == 0
@@ -89,18 +108,19 @@ def test_audit_data_with_missing_dates(
 
 
 def test_clean_data_with_missing_dates(
-    client, df_with_missing_dates, common_kwargs
+    client, backend, df_with_missing_dates, audit_kwargs
 ):
+    df = backend(df_with_missing_dates)
     # First audit to get fail_dfs and case_specific_dfs
     _, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_missing_dates, **common_kwargs
+        df=df, **audit_kwargs
     )
     cleaned_df, all_pass, fail_dfs, case_specific_dfs = client.clean_data(
-        df=df_with_missing_dates,
+        df=df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         agg_dict={"y": "sum"},
-        **common_kwargs
+        **audit_kwargs
     )
     assert all_pass
     assert len(fail_dfs) == 0
@@ -110,10 +130,11 @@ def test_clean_data_with_missing_dates(
 
 
 def test_audit_data_with_duplicates_and_missing_dates(
-    client, df_with_duplicates_and_missing_dates, common_kwargs
+    client, backend, df_with_duplicates_and_missing_dates, audit_kwargs
 ):
+    df = backend(df_with_duplicates_and_missing_dates)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_duplicates_and_missing_dates, **common_kwargs
+        df=df, **audit_kwargs
     )
     assert not all_pass
     assert len(case_specific_dfs) == 0
@@ -125,20 +146,21 @@ def test_audit_data_with_duplicates_and_missing_dates(
 
 
 def test_clean_data_with_duplicates_and_missing_dates(
-    client, df_with_duplicates_and_missing_dates, common_kwargs
+    client, backend, df_with_duplicates_and_missing_dates, audit_kwargs
 ):
+    df = backend(df_with_duplicates_and_missing_dates)
     # First audit to get fail_dfs and case_specific_dfs
     _, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_duplicates_and_missing_dates, **common_kwargs
+        df=df, **audit_kwargs
     )
 
     # Clean Data (pass 1 will clear the duplicates)
     cleaned_df, all_pass, fail_dfs, case_specific_dfs = client.clean_data(
-        df=df_with_duplicates_and_missing_dates,
+        df=df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         agg_dict={"y": "sum"},
-        **common_kwargs
+        **audit_kwargs
     )
     assert not all_pass
     assert len(fail_dfs) == 1
@@ -153,7 +175,7 @@ def test_clean_data_with_duplicates_and_missing_dates(
         df=cleaned_df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
-        **common_kwargs
+        **audit_kwargs
     )
     assert all_pass
     assert len(fail_dfs) == 0
@@ -162,9 +184,12 @@ def test_clean_data_with_duplicates_and_missing_dates(
     assert len(cleaned_df) == 5
 
 
-def test_audit_data_with_cat_columns(client, df_with_cat_columns, common_kwargs):
+def test_audit_data_with_cat_columns(
+    client, backend, df_with_cat_columns, audit_kwargs
+):
+    df = backend(df_with_cat_columns)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_with_cat_columns, **common_kwargs
+        df=df, **audit_kwargs
     )
     assert not all_pass
     assert len(case_specific_dfs) == 0
@@ -173,9 +198,12 @@ def test_audit_data_with_cat_columns(client, df_with_cat_columns, common_kwargs)
     assert fail_dfs["F001"].shape[1] == 2  # Should return both categorical columns
 
 
-def test_audit_data_with_negative_vals(client, df_negative_vals, common_kwargs):
+def test_audit_data_with_negative_vals(
+    client, backend, df_negative_vals, audit_kwargs
+):
+    df = backend(df_negative_vals)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_negative_vals, **common_kwargs
+        df=df, **audit_kwargs
     )
     assert not all_pass
     assert len(fail_dfs) == 0
@@ -185,17 +213,18 @@ def test_audit_data_with_negative_vals(client, df_negative_vals, common_kwargs):
 
 
 def test_clean_data_with_negative_vals_without_cleaning_case_specific(
-    client, df_negative_vals, common_kwargs
+    client, backend, df_negative_vals, audit_kwargs
 ):
+    df = backend(df_negative_vals)
     _, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_negative_vals, **common_kwargs
+        df=df, **audit_kwargs
     )
     _, all_pass, fail_dfs, case_specific_dfs = client.clean_data(
-        df=df_negative_vals,
+        df=df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         # clean_case_specific=False, # Default
-        **common_kwargs
+        **audit_kwargs
     )
     assert not all_pass
     assert len(fail_dfs) == 0
@@ -205,17 +234,18 @@ def test_clean_data_with_negative_vals_without_cleaning_case_specific(
 
 
 def test_clean_data_with_negative_vals_cleaning_case_specific(
-    client, df_negative_vals, common_kwargs
+    client, backend, df_negative_vals, audit_kwargs
 ):
+    df = backend(df_negative_vals)
     _, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_negative_vals, **common_kwargs
+        df=df, **audit_kwargs
     )
     cleaned_df, all_pass, fail_dfs, case_specific_dfs = client.clean_data(
-        df=df_negative_vals,
+        df=df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         clean_case_specific=True,
-        **common_kwargs
+        **audit_kwargs
     )
     assert not all_pass
     assert len(fail_dfs) == 0
@@ -230,7 +260,7 @@ def test_clean_data_with_negative_vals_cleaning_case_specific(
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         clean_case_specific=True,
-        **common_kwargs
+        **audit_kwargs
     )
 
     assert all_pass
@@ -238,9 +268,12 @@ def test_clean_data_with_negative_vals_cleaning_case_specific(
     assert len(case_specific_dfs) == 0
 
 
-def test_audit_data_leading_zeros(client, common_kwargs, df_leading_zeros_set2):
+def test_audit_data_leading_zeros(
+    client, backend, df_leading_zeros_set2, audit_kwargs
+):
+    df = backend(df_leading_zeros_set2)
     all_pass, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_leading_zeros_set2, **common_kwargs
+        df=df, **audit_kwargs
     )
     assert not all_pass
     assert len(fail_dfs) == 0
@@ -252,17 +285,18 @@ def test_audit_data_leading_zeros(client, common_kwargs, df_leading_zeros_set2):
 
 
 def test_clean_data_leading_zeroes_without_cleaning_case_specific(
-    client, common_kwargs, df_leading_zeros_set2
+    client, backend, df_leading_zeros_set2, audit_kwargs
 ):
+    df = backend(df_leading_zeros_set2)
     _, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_leading_zeros_set2, **common_kwargs
+        df=df, **audit_kwargs
     )
     _, all_pass, fail_dfs, case_specific_dfs = client.clean_data(
-        df=df_leading_zeros_set2,
+        df=df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         # clean_case_specific=False,  # Default
-        **common_kwargs
+        **audit_kwargs
     )
     assert not all_pass
     assert len(fail_dfs) == 0
@@ -274,17 +308,18 @@ def test_clean_data_leading_zeroes_without_cleaning_case_specific(
 
 
 def test_clean_data_with_cleaning_case_specific(
-    client, common_kwargs, df_leading_zeros_set2
+    client, backend, df_leading_zeros_set2, audit_kwargs
 ):
+    df = backend(df_leading_zeros_set2)
     _, fail_dfs, case_specific_dfs = client.audit_data(
-        df=df_leading_zeros_set2, **common_kwargs
+        df=df, **audit_kwargs
     )
     cleaned_df, all_pass, fail_dfs, case_specific_dfs = client.clean_data(
-        df=df_leading_zeros_set2,
+        df=df,
         fail_dict=fail_dfs,
         case_specific_dict=case_specific_dfs,
         clean_case_specific=True,
-        **common_kwargs
+        **audit_kwargs
     )
     assert all_pass
     assert len(fail_dfs) == 0
@@ -343,8 +378,10 @@ def test_polars_value_repairs_use_time_order(client):
     passed, fail, cases = client.audit_data(df, freq=1)
     assert not passed and not fail
     assert cases["V001"].equals(df.head(1))
-    assert cases["V002"].columns == ["unique_id", "first_index", "first_nonzero_index"]
-    assert cases["V002"].rows() == [("a", 2, 4)]
+    assert cases["V002"].columns == [
+        "unique_id", "first_index", "first_nonzero_index", "first_nonzero_ds"
+    ]
+    assert cases["V002"].rows() == [("a", 2, 4, 2)]
     unchanged, passed, _, _ = client.clean_data(df, fail, cases, freq=1)
     assert unchanged.equals(df) and not passed
     cleaned, passed, fail, cases = client.clean_data(
@@ -391,7 +428,12 @@ def test_pandas_audit_preserves_index_labels(client):
     _, _, cases = client.audit_data(df, freq=1)
     pd.testing.assert_frame_equal(cases["V001"], df.iloc[[2]])
     assert cases["V002"].to_dict("records") == [
-        {"unique_id": "a", "first_index": 25, "first_nonzero_index": 13}
+        {
+            "unique_id": "a",
+            "first_index": 25,
+            "first_nonzero_index": 13,
+            "first_nonzero_ds": 2,
+        }
     ]
 
 
@@ -468,13 +510,76 @@ def test_polars_unknown_aggregation(client):
         client.clean_data(df, fail, cases, freq=1, agg_dict={"y": "abs"})
 
 
-def test_pandas_clean_reaudits_custom_target(client):
-    df = pd.DataFrame({"unique_id": ["a", "a"], "ds": [1, 1], "sales": [-1, -2]})
+def test_clean_reaudits_custom_target(client, backend):
+    df = backend(
+        pd.DataFrame({"unique_id": ["a", "a"], "ds": [1, 1], "sales": [-1, -2]})
+    )
     args = dict(freq=1, target_col="sales")
     _, fail, cases = client.audit_data(df, **args)
     cleaned, passed, fail, cases = client.clean_data(
         df, fail, cases, agg_dict={"sales": "sum"}, **args
     )
     assert not passed and not fail
-    assert cleaned["sales"].tolist() == [-3]
-    pd.testing.assert_frame_equal(cases["V001"], cleaned)
+    assert list(cleaned["sales"]) == [-3]
+    assert cases["V001"].equals(cleaned)
+
+
+def test_timezone_aware_dates_with_iso_bounds(client, backend, audit_kwargs):
+    dates = pd.date_range("2024-01-01", periods=5, tz="UTC")
+    df = backend(
+        pd.DataFrame({"unique_id": ["a"] * 3, "ds": dates[[0, 1, 3]], "y": [1, 2, 3]})
+    )
+    passed, failures, cases = client.audit_data(
+        df, start="2024-01-01", end="2024-01-05", **audit_kwargs
+    )
+    assert not passed and not cases
+    assert list(failures) == ["D002"]
+    missing = failures["D002"]
+    if isinstance(missing, pd.DataFrame):
+        missing = missing.reset_index(drop=True)
+    expected = pd.DataFrame({"unique_id": ["a", "a"], "ds": dates[[2, 4]]})
+    assert missing.equals(backend(expected))
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [[1, 2, 3], [2, 3], [3, 2, 1, 0]],
+    ids=["tail-three", "tail-two", "reversed"],
+)
+def test_clean_leading_zeros_after_frame_changes(client, backend, rows):
+    source = pd.DataFrame(
+        {"unique_id": ["a"] * 4, "ds": [1, 2, 3, 4], "y": [0.0, 0.0, 5.0, 6.0]}
+    )
+    _, failures, cases = client.audit_data(backend(source), freq=1)
+    changed = backend(source.iloc[rows].reset_index(drop=True))
+    cleaned, passed, failures, cases = client.clean_data(
+        changed, failures, cases, freq=1, clean_case_specific=True
+    )
+    assert sorted(zip(cleaned["ds"], cleaned["y"])) == [(3, 5.0), (4, 6.0)]
+    assert passed and not failures and not cases
+
+
+def test_clean_leading_zeros_after_duplicate_aggregation(client, backend):
+    df = backend(pd.DataFrame({
+        "unique_id": ["a"] * 5,
+        "ds": [1, 1, 2, 3, 4],
+        "y": [0.0, 0.0, 0.0, 5.0, -1.0],
+    }))
+    _, failures, cases = client.audit_data(df, freq=1)
+    cleaned, passed, failures, cases = client.clean_data(
+        df, failures, cases, freq=1, clean_case_specific=True, agg_dict={"y": "sum"}
+    )
+    assert sorted(zip(cleaned["ds"], cleaned["y"])) == [(3, 5.0), (4, 0.0)]
+    assert passed and not failures and not cases
+
+
+@pytest.mark.parametrize("method", ["audit_data", "clean_data"])
+@pytest.mark.parametrize("kind", ["list", "lazyframe"])
+def test_unsupported_frame(client, method, kind):
+    df = [] if kind == "list" else pytest.importorskip("polars").LazyFrame()
+    with pytest.raises(ValueError) as error:
+        if method == "audit_data":
+            client.audit_data(df, freq=1)
+        else:
+            client.clean_data(df, {}, {}, freq=1)
+    assert str(error.value) == f"Dataframe type {type(df)} is not supported yet."

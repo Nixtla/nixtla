@@ -12,13 +12,13 @@ to these functions.
 import datetime
 from enum import Enum
 from typing import Callable, Optional, Union
+from zoneinfo import ZoneInfo
 
 import narwhals as nw
 import pandas as pd
 from utilsforecast.compat import DataFrame, pl, pl_DataFrame
 from utilsforecast.preprocessing import fill_gaps
-from utilsforecast.processing import ensure_sorted
-from utilsforecast.validation import ensure_time_dtype
+from utilsforecast.validation import ensure_time_dtype, validate_freq
 
 from ._http import logger
 from ._types import AnyDFType, _Freq
@@ -55,9 +55,46 @@ def _polars_bound(bound, dtype):
         bound = datetime.datetime.fromisoformat(bound)
     if dtype == nw.Date and isinstance(bound, datetime.datetime):
         return bound.date()
-    if isinstance(dtype, nw.Datetime) and type(bound) is datetime.date:
-        return datetime.datetime.combine(bound, datetime.time())
+    if isinstance(dtype, nw.Datetime):
+        if type(bound) is datetime.date:
+            bound = datetime.datetime.combine(bound, datetime.time())
+        if dtype.time_zone and isinstance(bound, datetime.datetime):
+            zone = ZoneInfo(dtype.time_zone)
+            if bound.tzinfo is None:
+                return bound.replace(tzinfo=zone)
+            return bound.astimezone(zone)
     return bound
+
+
+def _polars_zoned_grid(df, freq, id_col, time_col, start, end):
+    # Older Polars versions infer UTC from Python scalars. Keep the column's
+    # zone when generating calendar intervals across daylight saving changes.
+    dtype = df.schema[time_col]
+    validate_freq(df[time_col], freq)
+    limits = (
+        df.select(series=id_col, time=time_col)
+        .group_by("series")
+        .agg(lower=pl.col("time").min(), upper=pl.col("time").max())
+        .sort("series")
+    )
+    lower = pl.col("lower")
+    upper = pl.col("upper")
+    if start == "global":
+        lower = lower.min()
+    elif start != "per_serie":
+        lower = pl.lit(start).cast(dtype)
+    if end == "global":
+        upper = upper.max()
+    elif end != "per_serie":
+        upper = pl.lit(end).cast(dtype)
+    dates = pl.datetime_ranges(
+        lower, upper, interval=freq, time_unit=dtype.time_unit, time_zone=dtype.time_zone
+    )
+    return (
+        limits.select(pl.col("series").alias(id_col), dates.alias(time_col))
+        .explode(time_col)
+        .drop_nulls(time_col)
+    )
 
 
 def _audit_missing_dates(
@@ -70,17 +107,22 @@ def _audit_missing_dates(
 ) -> tuple[AuditDataSeverity, AnyDFType]:
     df = ensure_time_dtype(df, time_col=time_col)
     keys = [id_col, time_col]
-    if isinstance(df, pl_DataFrame):
-        dtype = nw.from_native(df).schema[time_col]
-        start, end = _polars_bound(start, dtype), _polars_bound(end, dtype)
-    complete = fill_gaps(
-        df, freq=freq, id_col=id_col, time_col=time_col, start=start, end=end
-    )
     if isinstance(df, pd.DataFrame):
+        complete = fill_gaps(
+            df, freq=freq, id_col=id_col, time_col=time_col, start=start, end=end
+        )
         # The public Pandas report includes the index labels from the outer merge.
         merged = pd.merge(complete, df, on=keys, how="outer", indicator=True)
         missing = merged.query("_merge == 'left_only'")[keys]
     else:
+        dtype = nw.from_native(df).schema[time_col]
+        start, end = _polars_bound(start, dtype), _polars_bound(end, dtype)
+        if isinstance(dtype, nw.Datetime) and dtype.time_zone:
+            complete = _polars_zoned_grid(df, freq, id_col, time_col, start, end)
+        else:
+            complete = fill_gaps(
+                df, freq=freq, id_col=id_col, time_col=time_col, start=start, end=end
+            )
         grid = nw.from_native(complete).select(id_col, nw.col(time_col).cast(dtype))
         missing = grid.join(
             nw.from_native(df).select(keys), on=keys, how="anti"
@@ -113,46 +155,45 @@ def _audit_categorical_variables(
     return AuditDataSeverity.PASS, type(df)()
 
 
+def _cutoff_column(id_col: str, time_col: str) -> str:
+    name = f"first_nonzero_{time_col}"
+    while name in (id_col, "first_index", "first_nonzero_index"):
+        name += "_"
+    return name
+
+
 def _audit_leading_zeros(
     df: AnyDFType,
     id_col: str = "unique_id",
     time_col: str = "ds",
     target_col: str = "y",
 ) -> tuple[AuditDataSeverity, AnyDFType]:
+    ordered = (
+        nw.from_native(df)
+        .select(series=nw.col(id_col), time=nw.col(time_col), value=nw.col(target_col))
+        .with_row_index("row")
+        .sort(["series", "time", "row"])
+    )
+    first = ordered.group_by("series").agg(first_index=nw.col("row").first())
+    # Pandas nullable targets ignore pd.NA. Polars treats null like a float NaN.
+    nonzero = (nw.col("value") != 0).fill_null(isinstance(df, pl_DataFrame))
+    cutoff_col = _cutoff_column(id_col, time_col)
+    starts = ordered.filter(nonzero).group_by("series").agg(
+        first_nonzero_index=nw.col("row").first(),
+        **{cutoff_col: nw.col("time").first()},
+    )
+    leading_zeros_df = (
+        first.join(starts, on="series", how="inner")
+        .filter(nw.col("first_index") != nw.col("first_nonzero_index"))
+        .sort("series")
+        .rename({"series": id_col})
+        .to_native()
+    )
     if isinstance(df, pd.DataFrame):
-        df = ensure_sorted(df, id_col=id_col, time_col=time_col)
-        group_info = df.groupby(id_col).agg(
-            first_index=(target_col, lambda s: s.index[0]),
-            first_nonzero_index=(
-                target_col,
-                lambda s: s.ne(0).idxmax() if s.ne(0).any() else s.index[0],
-            ),
-        )
-        leading_zeros_df = group_info[
-            group_info["first_index"] != group_info["first_nonzero_index"]
-        ].reset_index()
-    else:
-        # Polars has no index labels. Report positions in the caller's frame.
-        ordered = (
-            nw.from_native(df)
-            .select(
-                series=nw.col(id_col), time=nw.col(time_col), value=nw.col(target_col)
-            )
-            .with_row_index("row")
-            .sort(["series", "time", "row"])
-        )
-        nonzero = (nw.col("value") != 0).fill_null(True)
-        leading_zeros_df = (
-            ordered.group_by("series")
-            .agg(
-                first_index=nw.col("row").first(),
-                first_nonzero_index=nw.col("row").filter(nonzero).first(),
-            )
-            .filter(nw.col("first_index") != nw.col("first_nonzero_index"))
-            .sort("series")
-            .rename({"series": id_col})
-            .to_native()
-        )
+        # Keep the caller's index labels in the public report.
+        for key in ("first_index", "first_nonzero_index"):
+            leading_zeros_df[key] = df.index.take(leading_zeros_df[key]).to_flat_index()
+        leading_zeros_df = leading_zeros_df.reset_index(drop=True)
     return _row_report(leading_zeros_df, AuditDataSeverity.CASE_SPECIFIC)
 
 
@@ -178,7 +219,9 @@ def audit_data(
     Args:
         df (pandas or polars DataFrame): The dataframe to be audited.
         freq (str, int or pandas offset): Frequency of the timestamps.
-            Must be specified. See [pandas' available frequencies](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases).
+            For pandas timestamps, use a [pandas offset](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases) such as "D".
+            For Polars timestamps, use a Polars interval such as "1d".
+            Use an integer for integer time steps.
         id_col (str): Column that identifies each series. Defaults to
             'unique_id'.
         time_col (str): Column that identifies each timestep, its values
@@ -215,6 +258,8 @@ def audit_data(
             - V001: Test for negative values
             - V002: Test for leading zeros
     """
+    if not isinstance(df, (pd.DataFrame, pl_DataFrame)):
+        raise ValueError(f"Dataframe type {type(df)} is not supported yet.")
     df = ensure_time_dtype(df, time_col=time_col)
 
     logger.info("Running data quality tests...")
@@ -319,7 +364,9 @@ def clean_data(
         case_specific_dict (dict[str, DataFrame]): The case specific
             dictionary from the audit_data method.
         freq (str, int or pandas offset): Frequency of the timestamps.
-            Must be specified. See [pandas' available frequencies](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases).
+            For pandas timestamps, use a [pandas offset](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases) such as "D".
+            For Polars timestamps, use a Polars interval such as "1d".
+            Use an integer for integer time steps.
         id_col (str): Column that identifies each series. Defaults to
             'unique_id'.
         time_col (str): Column that identifies each timestep, its values
@@ -340,9 +387,22 @@ def clean_data(
     Raises:
         ValueError: Any exceptions during the cleaning process.
     """
+    if not isinstance(df, (pd.DataFrame, pl_DataFrame)):
+        raise ValueError(f"Dataframe type {type(df)} is not supported yet.")
     df = ensure_time_dtype(df, time_col=time_col)
-    source = df
     logger.info("Running data cleansing...")
+
+    leading = (
+        case_specific_dict.get("V002") if case_specific_dict and clean_case_specific else None
+    )
+    cutoff_col = _cutoff_column(id_col, time_col)
+    if leading is not None and cutoff_col not in leading.columns:
+        # Legacy reports have only labels or positions. Recompute cutoffs for the
+        # reported IDs before aggregation, gap filling or negative-value repair.
+        flagged = nw.from_native(df).join(
+            nw.from_native(leading).select(id_col), on=id_col, how="semi"
+        )
+        _, leading = _audit_leading_zeros(flagged.to_native(), id_col, time_col, target_col)
 
     if fail_dict:
         if "D001" in fail_dict:
@@ -413,33 +473,20 @@ def clean_data(
             except Exception as e:
                 raise ValueError(f"Error removing negative values V001: {e}")
 
-        if "V002" in case_specific_dict:
+        if leading is not None and len(leading):
             try:
                 logger.info("Fixing V002: Removing leading zeros...")
-                leading_zeros_df = case_specific_dict["V002"]
-                if isinstance(df, pd.DataFrame):
-                    leading_zeros_dict = leading_zeros_df.set_index(id_col)[
-                        "first_nonzero_index"
-                    ].to_dict()
-                    df = df.groupby(id_col, group_keys=False).apply(
-                        lambda group: group.loc[
-                            group.index
-                            >= leading_zeros_dict.get(group.name, group.index[0])
-                        ]
-                    )
-                else:
-                    # Earlier repairs can change positions. Resolve them on the input.
-                    positions = leading_zeros_df["first_nonzero_index"]
-                    cutoffs = source[positions].select(series=id_col, cutoff=time_col)
-                    times = (
-                        df.select(series=id_col, time=time_col)
-                        .with_row_index("row")
-                        .join(cutoffs, on="series", how="left")
-                        .sort("row")
-                    )
-                    df = df.filter(
-                        times["cutoff"].is_null() | (times["time"] >= times["cutoff"])
-                    )
+                cutoffs = nw.from_native(leading).select(
+                    series=nw.col(id_col), cutoff=nw.col(cutoff_col)
+                )
+                frame = nw.from_native(df)
+                rows = frame.select(
+                    series=nw.col(id_col), time=nw.col(time_col)
+                ).with_row_index("row")
+                early = rows.join(cutoffs, on="series", how="inner").filter(
+                    nw.col("time") < nw.col("cutoff")
+                )
+                df = frame.filter(~rows["row"].is_in(early["row"].to_numpy())).to_native()
             except Exception as e:
                 raise ValueError(f"Error removing leading zeros V002: {e}")
 
