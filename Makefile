@@ -3,7 +3,7 @@ devenv:
 	uv run --no-sync pre-commit install
 
 init_codespace:
-	npm install -g @anthropic-ai/claude-code@1.0.127
+	npm install -g @anthropic-ai/claude-code
 	npm i -g mint
 	git pull || true
 	uv sync --quiet --all-groups --all-extras --frozen
