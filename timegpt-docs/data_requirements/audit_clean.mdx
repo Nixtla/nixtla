@@ -88,9 +88,9 @@ df
 
 The `audit_data` method requires the following parameters:
 
-- `df` *(required)*: A pandas DataFrame with your input data.
+- `df` *(required)*: An eager pandas or Polars DataFrame with your input data.
 
-- `freq` *(required)*: The frequency of your time series data (e.g., `D` for daily, `M` for monthly).
+- `freq` *(required)*: Use a frequency for the input frame, such as `D` for daily pandas data or `1d` for daily Polars data. Use an integer for integer time steps.
 
 - `id_col`: Column name identifying each unique series. Default is `unique_id`.
 
@@ -129,19 +129,23 @@ The audit_data method returns three values:
 
 - **case_specific_dfs** (dict): Any case-specific tests (V001 or V002), each paired with the rows flagged.
 
+Each report frame uses the same backend as the input. V002 reports pandas index labels or zero-based row positions in the original Polars frame. It also records the first nonzero time for each flagged series. When removing leading zeros, `clean_data` uses this time even if you filter or reorder the input after the audit. For older reports that contain only index labels or row positions, it calculates the first nonzero time from the supplied data for the flagged series.
+
 In the example above, the `audit_data` method should find missing dates (D002), negative values (V001), and leading zeros (V002).
 
 ### Step 4. Clean Data 
 
 The `clean_data` method fixes the issues identified by the `audit_data` method. It requires the output of `audit_data`, so it must always be run after it. The `clean_data` method takes the following parameters:
 
-- `df` *(required)*: A pandas DataFrame with your input data.
+- `df` *(required)*: An eager pandas or Polars DataFrame with your input data.
 
 - `fail_dict` *(required)*: A dictionary with failed checks, as returned by the `audit_data` method.
 
 - `case_specific_dict` *(required)*: A dictionary with case-specific checks, also returned by the `audit_data` method.
 
-- `freq` *(required)*: The frequency of your time series data (e.g., `D` for daily, `M` for monthly). Can be a string, integer, or pandas offset.
+- `freq` *(required)*: Use the same frequency as in `audit_data`.
+
+- `agg_dict`: To repair duplicate rows, specify one aggregation per non-key column. For Polars, use `count`, `first`, `last`, `max`, `mean`, `median`, `min`, `nunique`, `size`, `std`, `sum` or `var`, or pass a callable that takes a Polars Series and returns one value. A callable runs once per group and can be slower on large frames. Named reductions skip nulls and floating-point NaNs. `size` counts every row.
 
 - `clean_case_specific`: Whether to clean case-specific issues (e.g., negative values, leading zeros). Default is `False`.
 

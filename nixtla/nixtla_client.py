@@ -2654,7 +2654,9 @@ class NixtlaClient:
         Args:
             df (pandas or polars DataFrame): The dataframe to be audited.
             freq (str, int or pandas offset): Frequency of the timestamps.
-                Must be specified. See [pandas' available frequencies](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases).
+                For pandas timestamps, use a [pandas offset](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases) such as "D".
+                For Polars timestamps, use a Polars interval such as "1d".
+                Use an integer for integer time steps.
             id_col (str): Column that identifies each series. Defaults to
                 'unique_id'.
             time_col (str): Column that identifies each timestep, its values
@@ -2714,7 +2716,9 @@ class NixtlaClient:
             case_specific_dict (dict[str, DataFrame]): The case specific
                 dictionary from the audit_data method.
             freq (str, int or pandas offset): Frequency of the timestamps.
-                Must be specified. See [pandas' available frequencies](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases).
+                For pandas timestamps, use a [pandas offset](https://pandas.pydata.org/pandas-docs/stable/user_guide/timeseries.html#offset-aliases) such as "D".
+                For Polars timestamps, use a Polars interval such as "1d".
+                Use an integer for integer time steps.
             id_col (str): Column that identifies each series. Defaults to
                 'unique_id'.
             time_col (str): Column that identifies each timestep, its values
