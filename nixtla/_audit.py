@@ -58,10 +58,19 @@ def _polars_bound(bound, dtype):
     if isinstance(dtype, nw.Datetime):
         if type(bound) is datetime.date:
             bound = datetime.datetime.combine(bound, datetime.time())
-        if dtype.time_zone and isinstance(bound, datetime.datetime):
+        if isinstance(bound, datetime.datetime):
+            if dtype.time_zone is None:
+                if bound.tzinfo is not None:
+                    return bound.astimezone(datetime.timezone.utc).replace(tzinfo=None)
+                return bound
             zone = ZoneInfo(dtype.time_zone)
             if bound.tzinfo is None:
-                return bound.replace(tzinfo=zone)
+                localized = bound.replace(tzinfo=zone)
+                # A nonexistent wall time changes on a round trip through UTC.
+                utc = localized.astimezone(datetime.timezone.utc)
+                if utc.astimezone(zone).replace(tzinfo=None) != bound:
+                    raise ValueError(f"{bound} does not exist in {zone}.")
+                return localized
             return bound.astimezone(zone)
     return bound
 
@@ -396,13 +405,16 @@ def clean_data(
         case_specific_dict.get("V002") if case_specific_dict and clean_case_specific else None
     )
     cutoff_col = _cutoff_column(id_col, time_col)
-    if leading is not None and cutoff_col not in leading.columns:
-        # Legacy reports have only labels or positions. Recompute cutoffs for the
-        # reported IDs before aggregation, gap filling or negative-value repair.
-        flagged = nw.from_native(df).join(
-            nw.from_native(leading).select(id_col), on=id_col, how="semi"
-        )
-        _, leading = _audit_leading_zeros(flagged.to_native(), id_col, time_col, target_col)
+    try:
+        if leading is not None and cutoff_col not in leading.columns:
+            # Legacy reports have only labels or positions. Recompute cutoffs for the
+            # reported IDs before aggregation, gap filling or negative-value repair.
+            flagged = nw.from_native(df).join(
+                nw.from_native(leading).select(id_col), on=id_col, how="semi"
+            )
+            _, leading = _audit_leading_zeros(flagged.to_native(), id_col, time_col, target_col)
+    except Exception as e:
+        raise ValueError(f"Error removing leading zeros V002: {e}") from e
 
     if fail_dict:
         if "D001" in fail_dict:
