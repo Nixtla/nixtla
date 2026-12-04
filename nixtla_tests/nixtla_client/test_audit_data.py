@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 import pandas as pd
 
 import pytest
@@ -539,6 +541,57 @@ def test_timezone_aware_dates_with_iso_bounds(client, backend, audit_kwargs):
         missing = missing.reset_index(drop=True)
     expected = pd.DataFrame({"unique_id": ["a", "a"], "ds": dates[[2, 4]]})
     assert missing.equals(backend(expected))
+
+
+def test_polars_zoned_bounds_on_naive_dates(client):
+    pl = pytest.importorskip("polars")
+    df = pl.DataFrame({"unique_id": ["a"], "ds": [datetime(2024, 1, 1)], "y": [1]})
+    _, failures, _ = client.audit_data(
+        df, freq="1h", start="2024-01-01T01:00:00+02:00",
+        end=datetime(2024, 1, 1, 1, tzinfo=timezone.utc),
+    )
+    assert failures["D002"]["ds"].to_list() == [
+        datetime(2023, 12, 31, 23), datetime(2024, 1, 1, 1)
+    ]
+
+
+@pytest.mark.parametrize("bound", ["start", "end"])
+def test_polars_nonexistent_bound(client, bound):
+    pl = pytest.importorskip("polars")
+    zone = "America/New_York"
+    df = pl.DataFrame({"unique_id": ["a"], "ds": [datetime(2024, 3, 10)], "y": [1]})
+    df = df.with_columns(pl.col("ds").dt.replace_time_zone(zone))
+    with pytest.raises(
+        ValueError, match="2024-03-10 02:30.*does not exist in America/New_York"
+    ):
+        client.audit_data(df, freq="1h", **{bound: "2024-03-10T02:30"})
+
+
+@pytest.mark.parametrize(
+    "start, freq, interval",
+    [("2024-03-08", "D", "1d"), ("2024-03-10", "h", "1h")],
+)
+def test_polars_missing_dates_across_dst(client, start, freq, interval):
+    pl = pytest.importorskip("polars")
+    dates = pd.date_range(start, periods=5, freq=freq, tz="America/New_York")
+    df = pl.from_pandas(
+        pd.DataFrame({"unique_id": ["a"] * 3, "ds": dates[[0, 1, 3]], "y": [1, 2, 3]})
+    )
+    _, failures, _ = client.audit_data(
+        df, freq=interval, start=start, end=dates[-1].isoformat()
+    )
+    expected = pl.from_pandas(
+        pd.DataFrame({"unique_id": ["a", "a"], "ds": dates[[2, 4]]})
+    )
+    assert failures["D002"].equals(expected)
+
+
+def test_clean_malformed_leading_zero_report(client, backend):
+    df = backend(pd.DataFrame({"unique_id": ["a"], "ds": [1], "y": [1]}))
+    with pytest.raises(ValueError, match="^Error removing leading zeros V002:"):
+        client.clean_data(
+            df, {}, {"V002": backend(pd.DataFrame())}, freq=1, clean_case_specific=True
+        )
 
 
 @pytest.mark.parametrize(
