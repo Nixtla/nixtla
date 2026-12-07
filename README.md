@@ -55,6 +55,11 @@ nixtla_client.plot(df, fcst_df, level=[80, 90])
 
 ![Forecast Results](./nbs/img/forecast_readme.png)
 
+> [!TIP]
+> Calls like `forecast()` are synchronous: they block until the result is ready.
+> For long-running work such as cross-validation on many series, see
+> [Long-running requests: sync vs async](#%EF%B8%8F-long-running-requests-sync-vs-async).
+
 ### Anomaly detection using TimeGPT in 3 easy steps
 
 > [!WARNING]
@@ -82,6 +87,52 @@ nixtla_client.plot(df, anomalies_df,time_col='timestamp', target_col='value')
 ```
 
 ![AnomalyDetection](nbs/img/anomaly.png)
+
+## ⏱️ Long-running requests: sync vs async
+
+Every `NixtlaClient` method shown above is **synchronous**: it sends your data, keeps the connection open, and returns the result in the same call. This is the default and the right choice for most workloads. Large requests, such as cross-validation over many series and windows, can take longer than one HTTP request is allowed to stay open. For those, submit an **asynchronous job** instead.
+
+### What to expect from synchronous calls
+
+- By default, a request with no response for **60 seconds** raises a `ReadTimeout` (set with `NixtlaClient(timeout=...)`).
+- Retries stop after **360 seconds** in total (set with `NixtlaClient(max_wait_time=...)`).
+- Your script or notebook is blocked until the call returns or fails.
+
+### Which one should I use?
+
+| Your situation | Use |
+| --- | --- |
+| The call returns in seconds and you want the result inline | Synchronous, e.g. `nixtla_client.cross_validation(...)` |
+| You see `ReadTimeout` errors, or calls take minutes | Asynchronous, `nixtla_client.jobs.cross_validation(...)` |
+| You want to keep working, run several tasks at once, or cancel work you no longer need | Asynchronous |
+| Your data is very large and you want to split it into partitions | Synchronous with `num_partitions` (not supported by `jobs`) |
+
+### Run cross-validation as an asynchronous job
+
+`nixtla_client.jobs` has the same methods and arguments as the synchronous client (`forecast`, `cross_validation`, `finetune`, and more). Instead of the result, it returns a `Job` handle right away.
+
+```python
+from nixtla import JobError, JobTimeoutError
+
+# Submit: returns immediately with a Job handle
+job = nixtla_client.jobs.cross_validation(df, h=24, n_windows=5)
+print(job.job_id, job.status)  # e.g. "pending", then "running"
+
+# Wait for the result: polls the server for you (default limit: 1 hour)
+try:
+    cv_df = job.wait(poll_timeout=1800)
+except JobTimeoutError:
+    print("Stopped waiting; the job was cancelled")
+except JobError as e:
+    print(f"The job failed: {e}")
+
+# Or cancel work you no longer need
+# job.cancel()
+```
+
+By default, `wait()` cancels the job when `poll_timeout` runs out. Pass `cancel_on_timeout=False` to keep the job running and call `job.wait()` again later. To limit how long the job may run on the server, pass `job_timeout_seconds` when you submit it.
+
+See the [asynchronous jobs guide](https://www.nixtla.io/docs/jobs/asynchronous_jobs) for status values, cancellation, and running several jobs at once.
 
 ## 🤓 API support for other languages
 
