@@ -195,10 +195,46 @@ timegpt_fcst_without_transform
 | 8 |      eggs | 2002-01-01 | 66.718903 |      -42.212631 |    -30.583703 |    -18.342726 |    151.780531 |    164.021508 |      175.650436 |
 | 9 |      eggs | 2003-01-01 | 67.344078 |      -86.239911 |    -44.959745 |     -1.506939 |    136.195095 |    179.647901 |      220.928067 |
 
+### Step 5: Bound forecasts between a lower and an upper limit
+
+A log transformation only enforces a lower bound. If your target must stay
+within an interval, such as proportions or rates between 0 and 1, use a scaled
+logit transformation instead. TimeGPT does not enforce this range on its own, so
+apply the transformation before forecasting and invert it afterwards.
+
+For a lower bound `a` and an upper bound `b`, the transformation is
+`log((y - a) / (b - y))`, and its inverse is `a + (b - a) / (1 + exp(-y))`.
+
+The logit is undefined when a value equals `a` or `b` exactly. Clip your data
+slightly inside the bounds before transforming it.
+
+```python
+a, b = 0.0, 1.0  # lower and upper bounds
+eps = 1e-6
+
+df_logit = df_bounded.copy()  # df_bounded has values between a and b
+y = df_logit['y'].clip(a + eps, b - eps)
+df_logit['y'] = np.log((y - a) / (b - y))
+
+fcst_logit = nixtla_client.forecast(
+    df=df_logit,
+    h=10,
+    freq='Y',
+    level=[80, 90]
+)
+
+cols_to_transform = [col for col in fcst_logit if col not in ['unique_id', 'ds']]
+for col in cols_to_transform:
+    fcst_logit[col] = a + (b - a) / (1 + np.exp(-fcst_logit[col]))
+```
+
+The point forecasts and prediction intervals now stay between `a` and `b`.
+
 ## Conclusion
 
 Log-transformations are a simple and effective way to enforce non-negative
-predictions. This tutorial demonstrated how TimeGPT accommodates bounded
+predictions. Scaled logit transformations extend this approach to keep
+forecasts between a lower and an upper bound. This tutorial demonstrated how TimeGPT accommodates bounded
 forecasts to enhance forecast realism and reliability.
 
 ## References
