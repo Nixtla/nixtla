@@ -105,6 +105,7 @@ constraint-dependencies = [
     "bleach>=6.4.0",
     "cryptography>=50.0.0",
     "jupyter-server>=2.20.0",
+    "mistune>=3.3.4",
     "msgpack>=1.2.1",
     "pyjwt>=2.13.0",
     "setuptools>=84.1.0",
