@@ -70,7 +70,7 @@ distributed = [
     "fugue[dask,ray,spark]>=0.9.6",
     "dask",
     "pandas<2.3",
-    "ray<=2.56.1",
+    "ray<=2.57.0",
 ]
 plotting = [
     "utilsforecast[plotting]",
