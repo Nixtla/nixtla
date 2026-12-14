@@ -95,6 +95,15 @@ icon: "circle-question-mark"
 
       Both methods require an API key, obtained upon registration and available in your dashboard under "API Keys".
     </Accordion>
+
+    <Accordion title="Can I use TimeGPT on AWS or another cloud provider?">
+      Yes. You have two options, depending on where you want TimeGPT to run.
+
+      - **Call the TimeGPT API from your cloud environment.** Install the Python SDK with `pip install nixtla` in any compute environment, such as a virtual machine, container, or notebook. Then use your API key as you would locally. Set the `NIXTLA_API_KEY` environment variable, or pass the key to `NixtlaClient`. See [Setting up your API key](/setup/setting_up_your_api_key). You can also call the REST API directly, as shown in the previous question. Your environment needs outbound network access to the Nixtla API.
+      - **Self-host TimeGPT in your own cloud account.** Enterprise customers can deploy the cloud-agnostic [Docker image](/setup/docker) on their own infrastructure, or install TimeGPT locally with the [Python wheel](/setup/python_wheel). Your data then stays within your infrastructure.
+
+      To use TimeGPT on Azure, see [TimeGEN-1 Quickstart (Azure)](/setup/azureai).
+    </Accordion>
   </Tab>
 
   <Tab title="API Key" icon="key">
