@@ -80,7 +80,7 @@ date_extras = [
     "pandas_market_calendars",
 ]
 snowflake = [
-    "snowflake-snowpark-python",
+    "snowflake-snowpark-python>=1.53.0",
     "fire",
     "rich",
 ]
@@ -96,7 +96,7 @@ Repository = "https://github.com/Nixtla/nixtla/"
 # value, so CI and local development stay on the same uv.
 required-version = ">=0.12.10"
 # snowflake-connector-python 4.x pins filelock<4, and every
-# snowflake-snowpark-python release (latest 1.55.3) still requires connector
+# snowflake-snowpark-python release (latest 1.60.0) still requires connector
 # <5, so filelock cannot reach the patched 4.3.0 through normal resolution.
 # Remove this once snowpark allows connector 5 (which drops filelock entirely).
 override-dependencies = ["filelock>=4.3.0"]
@@ -107,8 +107,11 @@ constraint-dependencies = [
     "jupyter-server>=2.20.0",
     "mistune>=3.3.4",
     "msgpack>=1.2.1",
+    # Without a floor, `uv lock --upgrade` backtracks to numba 0.53.1.
+    "numba>=0.68.1",
     "pyjwt>=2.13.0",
     "setuptools>=84.1.0",
+    "snowflake-connector-python>=4.8.1",
     "tornado>=6.5.8",
 ]
 
