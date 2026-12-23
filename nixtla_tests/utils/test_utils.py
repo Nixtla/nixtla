@@ -114,6 +114,52 @@ def test_maybe_add_date_features(
 
 
 @pytest.mark.parametrize(
+    "freq,expected_date_features",
+    [
+        ("h", ["year", "month", "day", "hour"]),
+        ("bh", ["year", "month", "day", "hour", "weekday"]),
+        ("s", ["year", "month", "day", "hour", "minute", "second"]),
+        ("ME", ["year", "month"]),
+        ("BME", ["year", "month"]),
+        ("SME", ["year", "month", "day"]),
+        ("QE", ["year", "quarter"]),
+        ("BQE", ["year", "quarter"]),
+        ("YE", ["year"]),
+        ("BYE", ["year"]),
+    ],
+)
+def test_default_date_features_for_pandas_2_2_aliases(freq, expected_date_features):
+    # pandas 2.2 renamed H, BH, S, M, BM, SM, Q, BQ, Y and BY. `date_features=True`
+    # must add the same default features for the new aliases as for the old ones.
+    df = pd.DataFrame(
+        {
+            "unique_id": "id1",
+            "ds": pd.date_range("2024-01-01", periods=8, freq=freq),
+            "y": np.arange(8, dtype="float64"),
+        }
+    )
+    df_date_features, future_df = _maybe_add_date_features(
+        df=df,
+        X_df=None,
+        h=3,
+        freq=freq,
+        features=True,
+        one_hot=False,
+        id_col="unique_id",
+        time_col="ds",
+        target_col="y",
+    )
+    assert df_date_features.columns.tolist() == [
+        "unique_id",
+        "ds",
+        "y",
+        *expected_date_features,
+    ]
+    assert future_df.columns.tolist() == ["unique_id", "ds", *expected_date_features]
+    assert len(future_df) == 3
+
+
+@pytest.mark.parametrize(
     "date_features,one_hot,expected_date_features",
     [
         (["year", "month"], False, ["year", "month"]),
