@@ -27,7 +27,7 @@ dependencies = [
     "httpx[zstd]",
     "narwhals>=2.11.0",
     "numpy>=2",
-    "orjson",
+    "meteorjson>=3.13,<4",
     "pandas<3.0.0",
     "pyarrow>=14.0.1,<27.0.0",
     "pydantic>=1.10",
@@ -60,6 +60,7 @@ dev = [
     "pytest-rerunfailures",
     "mlforecast",
     "lightgbm",
+    "meteorjson[orjson]>=3.13,<4",  # serves plotly-resampler's `import orjson`
     "utilsforecast[plotting]",
     "holidays",
     "pandas_market_calendars",
@@ -91,6 +92,8 @@ Documentation = "https://nixtlaverse.nixtla.io/"
 Repository = "https://github.com/Nixtla/nixtla/"
 
 [tool.uv]
+# orjson has no patched release for GHSA-x24x-6cph-g679; meteorjson is Trail of Bits' patched fork.
+exclude-dependencies = ["orjson"]
 # Minimum uv version. Older uv writes uv.lock with redundant environment
 # markers, producing large no-op diffs on every re-lock. setup-uv reads this
 # value, so CI and local development stay on the same uv.

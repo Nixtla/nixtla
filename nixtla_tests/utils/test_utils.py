@@ -539,3 +539,10 @@ def test_partition_series_single_series_is_never_split():
     parts = _partition_series(_payload(1), n_part=10, h=0)
     assert len(parts) == 1
     assert parts[0]["series"]["start_datetime"] == ["2020-01-01"]
+
+
+def test_client_uses_patched_json_library():
+    """The orjson fallback is for Snowflake only (GHSA-x24x-6cph-g679)."""
+    from nixtla import nixtla_client
+
+    assert nixtla_client.orjson.__name__ == "meteorjson"
