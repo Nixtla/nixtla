@@ -34,7 +34,6 @@ from typing import (
 
 import httpx
 import numpy as np
-import orjson
 import pandas as pd
 import utilsforecast.processing as ufp
 import zstandard as zstd
@@ -48,6 +47,13 @@ from tenacity import (
 )
 from utilsforecast.compat import DataFrame, DFType, pl_DataFrame
 from utilsforecast.validation import ensure_time_dtype, validate_format
+
+try:
+    # Trail of Bits' patched fork: orjson has no fixed release for GHSA-x24x-6cph-g679.
+    import meteorjson as orjson
+except ModuleNotFoundError:
+    # Snowflake UDFs get their packages from Snowflake's channel, which has only orjson.
+    import orjson
 
 from . import _audit, _payloads
 from ._http import (
