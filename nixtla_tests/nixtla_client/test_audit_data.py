@@ -555,35 +555,73 @@ def test_polars_zoned_bounds_on_naive_dates(client):
     ]
 
 
+@pytest.mark.parametrize("start", ["2023-12-31T23:00", "2024-01-01T01:00:00+02:00"])
+def test_daily_grid_with_off_midnight_start(client, backend, audit_kwargs, start):
+    dates = pd.date_range("2023-12-31", periods=5)
+    df = backend(pd.DataFrame({"unique_id": "a", "ds": dates[[1, 2, 4]], "y": 1}))
+    _, failures, _ = client.audit_data(df, start=start, **audit_kwargs)
+    assert list(failures["D002"]["ds"]) == list(dates[[0, 3]])
+
+
+def test_zoned_end_on_dates(client, backend, audit_kwargs):
+    dates = pd.date_range("2024-01-01", periods=6)
+    df = backend(pd.DataFrame({"unique_id": "a", "ds": dates[[0, 1, 5]], "y": 1}))
+    if backend is not pd.DataFrame:
+        df = df.with_columns(df["ds"].dt.date())
+    _, failures, _ = client.audit_data(
+        df, end="2024-01-04T23:00:00-05:00", **audit_kwargs
+    )
+    assert [pd.Timestamp(d) for d in failures["D002"]["ds"]] == list(dates[2:5])
+
+
 @pytest.mark.parametrize("bound", ["start", "end"])
-def test_polars_nonexistent_bound(client, bound):
-    pl = pytest.importorskip("polars")
+def test_nonexistent_bound(client, backend, bound):
     zone = "America/New_York"
-    df = pl.DataFrame({"unique_id": ["a"], "ds": [datetime(2024, 3, 10)], "y": [1]})
-    df = df.with_columns(pl.col("ds").dt.replace_time_zone(zone))
+    df = backend(pd.DataFrame({
+        "unique_id": ["a"], "ds": [pd.Timestamp("2024-03-10", tz=zone)], "y": [1],
+    }))
+    freq = "h" if backend is pd.DataFrame else "1h"
     with pytest.raises(
         ValueError, match="2024-03-10 02:30.*does not exist in America/New_York"
     ):
-        client.audit_data(df, freq="1h", **{bound: "2024-03-10T02:30"})
+        client.audit_data(df, freq=freq, **{bound: "2024-03-10T02:30"})
 
 
 @pytest.mark.parametrize(
     "start, freq, interval",
-    [("2024-03-08", "D", "1d"), ("2024-03-10", "h", "1h")],
+    [("2024-03-08", "D", "1d"), ("2024-03-10", "h", "1h"), ("2024-11-03", "h", "1h")],
 )
-def test_polars_missing_dates_across_dst(client, start, freq, interval):
-    pl = pytest.importorskip("polars")
+def test_missing_dates_across_dst(client, backend, start, freq, interval):
     dates = pd.date_range(start, periods=5, freq=freq, tz="America/New_York")
-    df = pl.from_pandas(
+    df = backend(
         pd.DataFrame({"unique_id": ["a"] * 3, "ds": dates[[0, 1, 3]], "y": [1, 2, 3]})
     )
     _, failures, _ = client.audit_data(
-        df, freq=interval, start=start, end=dates[-1].isoformat()
+        df, freq=freq if backend is pd.DataFrame else interval,
+        start=start, end=dates[-1].isoformat(),
     )
-    expected = pl.from_pandas(
-        pd.DataFrame({"unique_id": ["a", "a"], "ds": dates[[2, 4]]})
+    missing = failures["D002"]
+    if isinstance(missing, pd.DataFrame):
+        missing = missing.reset_index(drop=True)
+    expected = pd.DataFrame({"unique_id": ["a", "a"], "ds": dates[[2, 4]]})
+    assert missing.equals(backend(expected))
+
+
+@pytest.mark.parametrize(
+    "start, expected_utc_hours",
+    [("2024-11-03T01:00", [5, 6]), (datetime(2024, 11, 3, 1, fold=1), [6])],
+    ids=["first-occurrence", "second-occurrence"],
+)
+def test_ambiguous_start_at_fall_back(client, backend, start, expected_utc_hours):
+    dates = pd.date_range("2024-11-03", periods=5, freq="h", tz="America/New_York")
+    df = backend(pd.DataFrame({"unique_id": "a", "ds": dates[[0, 3, 4]], "y": 1}))
+    _, failures, _ = client.audit_data(
+        df, freq="h" if backend is pd.DataFrame else "1h",
+        start=start, end=dates[-1].isoformat(),
     )
-    assert failures["D002"].equals(expected)
+    assert [stamp.astimezone(timezone.utc) for stamp in failures["D002"]["ds"]] == [
+        datetime(2024, 11, 3, hour, tzinfo=timezone.utc) for hour in expected_utc_hours
+    ]
 
 
 def test_clean_malformed_leading_zero_report(client, backend):
