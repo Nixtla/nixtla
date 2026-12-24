@@ -23,6 +23,8 @@ from utilsforecast.validation import ensure_time_dtype
 from ._http import logger
 from ._types import _Freq, _FreqType
 
+# pandas 2.2 renamed several aliases (H -> h, M -> ME, Q -> QE, Y -> YE, ...),
+# both spellings are listed.
 _date_features_by_freq = {
     # Daily frequencies
     "B": ["year", "month", "day", "weekday"],
@@ -35,6 +37,10 @@ _date_features_by_freq = {
     "SM": ["year", "month", "day"],
     "BM": ["year", "month"],
     "CBM": ["year", "month"],
+    "ME": ["year", "month"],
+    "SME": ["year", "month", "day"],
+    "BME": ["year", "month"],
+    "CBME": ["year", "month"],
     "MS": ["year", "month"],
     "SMS": ["year", "month", "day"],
     "BMS": ["year", "month"],
@@ -42,6 +48,8 @@ _date_features_by_freq = {
     # Quarterly
     "Q": ["year", "quarter"],
     "BQ": ["year", "quarter"],
+    "QE": ["year", "quarter"],
+    "BQE": ["year", "quarter"],
     "QS": ["year", "quarter"],
     "BQS": ["year", "quarter"],
     # Yearly
@@ -49,18 +57,23 @@ _date_features_by_freq = {
     "Y": ["year"],
     "BA": ["year"],
     "BY": ["year"],
+    "YE": ["year"],
+    "BYE": ["year"],
     "AS": ["year"],
     "YS": ["year"],
     "BAS": ["year"],
     "BYS": ["year"],
     # Hourly
     "BH": ["year", "month", "day", "hour", "weekday"],
+    "bh": ["year", "month", "day", "hour", "weekday"],
     "H": ["year", "month", "day", "hour"],
+    "h": ["year", "month", "day", "hour"],
     # Minutely
     "T": ["year", "month", "day", "hour", "minute"],
     "min": ["year", "month", "day", "hour", "minute"],
     # Secondly
     "S": ["year", "month", "day", "hour", "minute", "second"],
+    "s": ["year", "month", "day", "hour", "minute", "second"],
     # Milliseconds
     "L": ["year", "month", "day", "hour", "minute", "second", "millisecond"],
     "ms": ["year", "month", "day", "hour", "minute", "second", "millisecond"],
@@ -69,6 +82,7 @@ _date_features_by_freq = {
     "us": ["year", "month", "day", "hour", "minute", "second", "microsecond"],
     # Nanoseconds
     "N": [],
+    "ns": [],
 }
 
 
