@@ -3018,7 +3018,7 @@ def _get_schema(
         schema.append(",".join(f"TimeGPT-hi-{lv}:double" for lv in level))
     if quantiles is not None:
         quantiles = sorted(quantiles)
-        q_cols = [f"TimeGPT-q-{int(q * 100)}:double" for q in quantiles]
+        q_cols = [f"TimeGPT-q-{int(round(q * 100, 6))}:double" for q in quantiles]
         schema.append(",".join(q_cols))
     return schema
 
