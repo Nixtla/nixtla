@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.1
+
+### Added
+
+- `audit_data()` and `clean_data()` accept Polars DataFrames as well as pandas. For Polars timestamps, pass `freq` as a Polars interval such as `"1d"`.
+
+### Changed
+
+- **Breaking:** Python 3.10 is no longer supported; the minimum is now 3.11.
+- **Breaking:** `numpy>=2` is now required.
+- `orjson` is replaced by `meteorjson`, a patched fork, because `orjson` has no fixed release for GHSA-x24x-6cph-g679. The client still falls back to `orjson` where `meteorjson` is not installed, as in Snowflake UDFs.
+- `pyarrow` versions up to 26 are now allowed, and the minimum is 14.0.1. The `snowflake` extra now requires `snowflake-snowpark-python>=1.53.0`.
+- The V002 (leading zeros) report from `audit_data()` has a new `first_nonzero_<time_col>` column holding the timestamp of each series' first nonzero value.
+
+### Fixed
+
+- `httpx.ConnectError` is now retried like the other transient connection errors.
+- `clean_data()` removes leading zeros by timestamp instead of by index label, so the V002 repair stays correct when other repairs in the same call change the index.
+- `clean_data()` passes `target_col` to its final audit, so a target column not named `y` is checked correctly.
+
 ## 0.9.0
 
 ### Added
