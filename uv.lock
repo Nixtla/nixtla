@@ -3312,7 +3312,7 @@ wheels = [
 
 [[package]]
 name = "nixtla"
-version = "0.9.1.dev0"
+version = "0.9.1"
 source = { editable = "." }
 dependencies = [
     { name = "annotated-types" },
