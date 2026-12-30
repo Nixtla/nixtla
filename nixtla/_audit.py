@@ -12,7 +12,6 @@ to these functions.
 import datetime
 from enum import Enum
 from typing import Callable, Optional, Union
-from zoneinfo import ZoneInfo
 
 import narwhals as nw
 import pandas as pd
@@ -50,29 +49,44 @@ def _audit_duplicate_rows(
     return _row_report(rows.to_native(), AuditDataSeverity.FAIL)
 
 
-def _polars_bound(bound, dtype):
-    if isinstance(bound, str) and bound not in ("global", "per_serie"):
-        bound = datetime.datetime.fromisoformat(bound)
-    if dtype == nw.Date and isinstance(bound, datetime.datetime):
-        return bound.date()
-    if isinstance(dtype, nw.Datetime):
-        if type(bound) is datetime.date:
-            bound = datetime.datetime.combine(bound, datetime.time())
-        if isinstance(bound, datetime.datetime):
-            if dtype.time_zone is None:
-                if bound.tzinfo is not None:
-                    return bound.astimezone(datetime.timezone.utc).replace(tzinfo=None)
-                return bound
-            zone = ZoneInfo(dtype.time_zone)
-            if bound.tzinfo is None:
-                localized = bound.replace(tzinfo=zone)
-                # A nonexistent wall time changes on a round trip through UTC.
-                utc = localized.astimezone(datetime.timezone.utc)
-                if utc.astimezone(zone).replace(tzinfo=None) != bound:
-                    raise ValueError(f"{bound} does not exist in {zone}.")
-                return localized
-            return bound.astimezone(zone)
-    return bound
+def _time_bound(bound, zone, daily, date_only=False):
+    if not isinstance(bound, (datetime.date, str)) or bound in ("global", "per_serie"):
+        return bound
+    stamp = pd.Timestamp(bound)
+    if stamp.tzinfo is not None:
+        stamp = stamp.tz_convert(zone)  # None converts to UTC and removes the zone.
+    elif zone is not None:
+        # A naive bound denotes local time. Use the first occurrence at fall-back.
+        localized = stamp.tz_localize(zone, ambiguous=not stamp.fold, nonexistent="NaT")
+        if pd.isna(localized):
+            raise ValueError(f"{stamp} does not exist in {zone}.")
+        stamp = localized
+    if date_only:
+        return stamp.date()
+    return stamp.normalize() if daily else stamp
+
+
+def _pandas_zoned_grid(df, freq, id_col, time_col, start, end):
+    # fill_gaps builds its pandas grid in UTC. Calendar days must advance in
+    # the series' zone so that midnight stays midnight across a DST change.
+    times = df[time_col]
+    validate_freq(times, freq)
+    daily = isinstance(pd.tseries.frequencies.to_offset(freq), pd.offsets.Day)
+    limits = df.groupby(id_col, observed=True)[time_col].agg(["min", "max"])
+    if start == "global":
+        limits["min"] = limits["min"].min()
+    elif start != "per_serie":
+        limits["min"] = _time_bound(start, times.dt.tz, daily)
+    if end == "global":
+        limits["max"] = limits["max"].max()
+    elif end != "per_serie":
+        limits["max"] = _time_bound(end, times.dt.tz, daily)
+    ranges = [
+        pd.date_range(lo, hi, freq=freq)
+        for lo, hi in limits.itertuples(index=False, name=None)
+    ]
+    grid = pd.Series(ranges, index=limits.index, name=time_col).explode().dropna()
+    return grid.astype(times.dtype).reset_index()
 
 
 def _polars_zoned_grid(df, freq, id_col, time_col, start, end):
@@ -117,15 +131,22 @@ def _audit_missing_dates(
     df = ensure_time_dtype(df, time_col=time_col)
     keys = [id_col, time_col]
     if isinstance(df, pd.DataFrame):
-        complete = fill_gaps(
-            df, freq=freq, id_col=id_col, time_col=time_col, start=start, end=end
-        )
+        if isinstance(df[time_col].dtype, pd.DatetimeTZDtype):
+            complete = _pandas_zoned_grid(df, freq, id_col, time_col, start, end)
+        else:
+            complete = fill_gaps(
+                df, freq=freq, id_col=id_col, time_col=time_col, start=start, end=end
+            )
         # The public Pandas report includes the index labels from the outer merge.
         merged = pd.merge(complete, df, on=keys, how="outer", indicator=True)
         missing = merged.query("_merge == 'left_only'")[keys]
     else:
         dtype = nw.from_native(df).schema[time_col]
-        start, end = _polars_bound(start, dtype), _polars_bound(end, dtype)
+        if dtype == nw.Date or isinstance(dtype, nw.Datetime):
+            zone = dtype.time_zone if isinstance(dtype, nw.Datetime) else None
+            daily = isinstance(freq, str) and freq.endswith("d") and freq[:-1].isdigit()
+            start = _time_bound(start, zone, daily, date_only=dtype == nw.Date)
+            end = _time_bound(end, zone, daily, date_only=dtype == nw.Date)
         if isinstance(dtype, nw.Datetime) and dtype.time_zone:
             complete = _polars_zoned_grid(df, freq, id_col, time_col, start, end)
         else:
