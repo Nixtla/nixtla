@@ -16,8 +16,11 @@ from nixtla._audit import _audit_missing_dates
 from nixtla._audit import _audit_negative_values
 from nixtla._preprocessing import _forecast_payload_to_in_sample
 from nixtla._preprocessing import _maybe_add_date_features
+from nixtla._preprocessing import _maybe_convert_level_to_quantiles
+from nixtla._preprocessing import _prepare_level_and_quantiles
 from nixtla._audit import AuditDataSeverity
 from nixtla.date_features import SpecialDates
+from nixtla.nixtla_client import _get_schema
 
 
 def test_audit_duplicate_rows_pass(df_no_duplicates):
@@ -155,6 +158,27 @@ def test_add_date_features_with_exogenous_variables(
         future_df[df_actual_future.columns],
         expected_df_actual_future,
     )
+
+
+def test_quantiles_with_float_error_map_to_their_own_percentile():
+    quantiles = [i / 100 for i in range(1, 100)]
+    level, _ = _prepare_level_and_quantiles(None, quantiles)
+    assert level == [abs(100 - 2 * i) for i in range(1, 100)]
+
+    data = {"TimeGPT": [0.0]}
+    for lv in range(1, 100):
+        data[f"TimeGPT-lo-{lv}"] = [float(-lv)]
+        data[f"TimeGPT-hi-{lv}"] = [float(lv)]
+    out = _maybe_convert_level_to_quantiles(pd.DataFrame(data), quantiles)
+    q_cols = [f"TimeGPT-q-{i}" for i in range(1, 100)]
+    assert out.columns.tolist() == ["TimeGPT", *q_cols]
+    assert out[q_cols].iloc[0].tolist() == [2.0 * i - 100 for i in range(1, 100)]
+
+    df = pd.DataFrame(columns=["unique_id", "ds", "y"])
+    schema = _get_schema(
+        df, "forecast", "unique_id", "ds", "y", level=None, quantiles=quantiles
+    )
+    assert [c for c in schema.names if c.startswith("TimeGPT-q-")] == q_cols
 
 
 # --- _forecast_payload_to_in_sample (add_history workflow) ---

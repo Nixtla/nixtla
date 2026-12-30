@@ -686,7 +686,7 @@ def _prepare_level_and_quantiles(
     # we recover level from quantiles
     if not all(0 < q < 1 for q in quantiles):
         raise ValueError("`quantiles` should be floats between 0 and 1.")
-    level = [abs(int(100 - 200 * q)) for q in quantiles]
+    level = [abs(int(round(100 - 200 * q, 6))) for q in quantiles]
     return level, quantiles
 
 
@@ -702,11 +702,11 @@ def _maybe_convert_level_to_quantiles(
         if q == 0.5:
             col = "TimeGPT"
         else:
-            lv = int(100 - 200 * q)
+            lv = int(round(100 - 200 * q, 6))
             hi_or_lo = "lo" if lv > 0 else "hi"
             lv = abs(lv)
             col = f"TimeGPT-{hi_or_lo}-{lv}"
-        q_col = f"TimeGPT-q-{int(q * 100)}"
+        q_col = f"TimeGPT-q-{int(round(q * 100, 6))}"
         df = ufp.assign_columns(df, q_col, df[col])
         out_cols.append(q_col)
     return df[out_cols]
