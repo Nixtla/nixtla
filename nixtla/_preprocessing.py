@@ -7,6 +7,7 @@ Plain functions over dataframes and payload dicts -- no client, no HTTP.
 import datetime
 import functools
 import math
+import re
 import warnings
 from collections.abc import Sequence
 from typing import Any, Callable, Optional, Union
@@ -210,7 +211,9 @@ def _validate_freq_regularity(
             id_col=id_col,
             time_col=time_col,
         )
-        freq_ok = len(df) == len(expected_ids_times)
+        freq_ok = len(df) == len(expected_ids_times) and _matches_fixed_step_grid(
+            df, expected_ids_times, freq, id_col, time_col
+        )
     elif isinstance(freq, pd.offsets.BaseOffset):
         if not isinstance(df, pd.DataFrame):
             raise ValueError(
@@ -243,6 +246,30 @@ def _validate_freq_regularity(
             "You can refer to https://docs.nixtla.io/docs/tutorials-missing_values "
             "for an end to end example."
         )
+
+
+def _matches_fixed_step_grid(
+    df: DFType, expected: DFType, freq: Union[str, int], id_col: str, time_col: str
+) -> bool:
+    if isinstance(freq, int):
+        return _dataframe_keys_match(df, expected, id_col, time_col)
+    if isinstance(df, pd.DataFrame):
+        offset = pd.tseries.frequencies.to_offset(freq)
+        if isinstance(offset, pd.offsets.Tick) and df[time_col].dt.tz is None:
+            # The legacy pandas grid can round the start. Check against each
+            # series' actual start so regular data can start between grid units.
+            times = df[time_col].to_numpy()
+            starts = df.groupby(id_col, observed=True)[time_col].transform("min")
+            step = pd.Timedelta(offset).to_timedelta64()
+            return bool(
+                np.all((times - starts.to_numpy()) % step == np.timedelta64(0, "ns"))
+            )
+    elif _time_col_tz(df, time_col) is None and re.fullmatch(
+        r"(?:[0-9]+(?:ns|us|ms|s|m|h|d|w))+", freq
+    ):
+        return _dataframe_keys_match(df, expected, id_col, time_col)
+    # Keep existing validation for calendar offsets and time zones.
+    return True
 
 
 def _dataframe_keys_match(

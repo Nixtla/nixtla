@@ -66,6 +66,41 @@ def test_polars_accepts_regular_series():
     )
 
 
+@pytest.mark.parametrize(
+    ("constructor", "freq"), [(pd.DataFrame, "D"), (pl.from_pandas, "1d")]
+)
+def test_rejects_off_grid_timestamp_when_row_count_matches(constructor, freq):
+    df = _regular_df()
+    df.loc[2, "ds"] = pd.Timestamp("2024-01-03 01:00")
+    with pytest.raises(ValueError, match="timestamps do not match"):
+        _validate_freq_regularity(
+            df=constructor(df), freq=freq, id_col="unique_id", time_col="ds"
+        )
+
+
+@pytest.mark.parametrize(
+    ("constructor", "freq"), [(pd.DataFrame, "D"), (pl.from_pandas, "1d")]
+)
+def test_accepts_regular_series_with_different_start_times(constructor, freq):
+    df = _regular_df()
+    df["ds"] = list(pd.date_range("2024-01-01 02:00", periods=5, freq="D")) + list(
+        pd.date_range("2024-01-01 05:00", periods=5, freq="D")
+    )
+    _validate_freq_regularity(
+        df=constructor(df), freq=freq, id_col="unique_id", time_col="ds"
+    )
+
+
+@pytest.mark.parametrize("constructor", [pd.DataFrame, pl.from_pandas])
+def test_rejects_off_grid_integer_timestamp_when_row_count_matches(constructor):
+    df = _regular_df(n_series=1)
+    df["ds"] = [0, 2, 5, 6, 8]
+    with pytest.raises(ValueError, match="timestamps do not match"):
+        _validate_freq_regularity(
+            df=constructor(df), freq=2, id_col="unique_id", time_col="ds"
+        )
+
+
 @pytest.mark.parametrize("missing_timestamp", [False, True])
 def test_polars_rejects_duplicate_timestamps(missing_timestamp):
     with pytest.raises(ValueError, match="duplicate timestamps"):
